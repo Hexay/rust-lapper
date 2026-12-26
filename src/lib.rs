@@ -91,10 +91,7 @@
 //!    }
 //!    assert_eq!(sim, 4);
 //! ```
-use num_traits::{
-    identities::{one, zero},
-    PrimInt,
-};
+use num_traits::{identities::zero, PrimInt};
 use std::cmp::Ordering::{self};
 use std::collections::VecDeque;
 
@@ -741,7 +738,8 @@ where
             curr_merged_pos: zero::<I>(),
             initialized: false,
             curr_pos: 0,
-            cursor: 0,
+            started: 0,
+            stopped: 0,
             end: merged_len,
         }
     }
@@ -989,8 +987,28 @@ where
     curr_merged_pos: I,      // Current start position in current interval
     initialized: bool,
     curr_pos: usize, // In merged list of non-overlapping intervals
-    cursor: usize,   // cursor for seek over inner lapper
+    started: usize,  // number of intervals that start at or before the current position
+    stopped: usize,  // number of intervals that stop at or before the current position
     end: usize,      // len of merged
+}
+
+impl<'a, I, T> IterDepth<'a, I, T>
+where
+    T: Eq + Clone + Send + Sync + 'a,
+    I: PrimInt + Ord + Clone + Send + Sync,
+{
+    /// Depth at `position`, which must not be less than in the call before.
+    #[inline]
+    fn depth_at(&mut self, position: I) -> usize {
+        let (starts, stops) = (&self.inner.starts, &self.inner.stops);
+        while self.started < starts.len() && starts[self.started] <= position {
+            self.started += 1;
+        }
+        while self.stopped < stops.len() && stops[self.stopped] <= position {
+            self.stopped += 1;
+        }
+        self.started - self.stopped
+    }
 }
 
 impl<'a, I, T> Iterator for IterDepth<'a, I, T>
@@ -1017,28 +1035,21 @@ where
             }
         }
         let start = self.curr_merged_pos;
-        let depth_at_point = self
-            .inner
-            .seek(
-                self.curr_merged_pos,
-                self.curr_merged_pos + one::<I>(),
-                &mut self.cursor,
-            )
-            .count();
-        let mut new_depth_at_point = depth_at_point;
-        while new_depth_at_point == depth_at_point && self.curr_merged_pos < interval.stop {
-            self.curr_merged_pos = self.curr_merged_pos + one::<I>();
-            if self.curr_merged_pos == interval.stop {
+        let end = interval.stop;
+        let depth_at_point = self.depth_at(start);
+        while self.curr_merged_pos < end {
+            // The depth can only change where an interval starts or stops.
+            let mut next = end;
+            if let Some(&start) = self.inner.starts.get(self.started) {
+                next = std::cmp::min(next, start);
+            }
+            if let Some(&stop) = self.inner.stops.get(self.stopped) {
+                next = std::cmp::min(next, stop);
+            }
+            self.curr_merged_pos = next;
+            if next == end || self.depth_at(next) != depth_at_point {
                 break;
             }
-            new_depth_at_point = self
-                .inner
-                .seek(
-                    self.curr_merged_pos,
-                    self.curr_merged_pos + one::<I>(),
-                    &mut self.cursor,
-                )
-                .count();
         }
         Some(Interval {
             start,
@@ -1552,6 +1563,35 @@ mod tests {
                    Interval{start: 0, stop: 5, val: 1},
                    Interval{start: 5, stop: 10, val: 2}
         ]);
+    }
+
+    #[test]
+    fn test_depth_matches_count_at_each_position() {
+        let mut state = 1u32;
+        let mut random = |max: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (state >> 16) % max
+        };
+        for _ in 0..200 {
+            let data: Vec<Interval<i32, u32>> = (0..random(12) + 1)
+                .map(|_| {
+                    let start = random(60) as i32 - 30;
+                    Interval { start, stop: start + random(15) as i32 + 1, val: 0 }
+                })
+                .collect();
+            let lapper = Lapper::new(data);
+            let mut depths = vec![0; 100];
+            for run in lapper.depth() {
+                assert!(run.start < run.stop);
+                for position in run.start..run.stop {
+                    depths[(position + 40) as usize] = run.val;
+                }
+            }
+            for (i, depth) in depths.into_iter().enumerate() {
+                let position = i as i32 - 40;
+                assert_eq!(depth, lapper.find(position, position + 1).count() as i32);
+            }
+        }
     }
 
     #[test]

@@ -33,9 +33,9 @@ to count overlaps with two binary searches.
 
 The block index and SIMD backends are private implementation details: there is
 no mode flag, alternate query method, or architecture-specific API. `find()`
-and `seek()` use the index directly, and `depth()`, `union_and_intersect()`,
-`union()`, and `intersect()` use it through them. `count()` is an independent
-BITS implementation.
+and `seek()` use the index directly, and `union_and_intersect()`, `union()`, and
+`intersect()` use it through them. `count()` is an independent BITS
+implementation, and `depth()` walks through the sorted starts and stops.
 
 | Target | Mixed-block backend | Selection |
 |---|---|---|
